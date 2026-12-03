@@ -26,7 +26,7 @@ Any other input does the same.
 ## Compatibility
 
 - World of Warcraft: Forever (1.60.1)
-- World of Warcraft: Midnight (12.1.5)
+- World of Warcraft: Midnight (12.1.7)
 
 ## Links
 

@@ -1,5 +1,9 @@
 # Floating Combat Alert Changelog
 
+## Unreleased
+
+- Updated for World of Warcraft: Midnight (12.1.7).
+
 ## v1.2.4 (2026-11-08)
 
 - Fixed: a damaged saved position, or an unreadable mouse position during a drag, could make the travel region or the configuration window disappear and stay broken across sessions. Such values are now ignored: the last good position is kept, and a damaged saved position is repaired to a usable one (a readable center is kept).
