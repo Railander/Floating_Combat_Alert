@@ -1,6 +1,6 @@
 # Floating Combat Alert Changelog
 
-## Unreleased
+## v1.2.5 (2026-12-03)
 
 - Updated for World of Warcraft: Midnight (12.1.7).
 
