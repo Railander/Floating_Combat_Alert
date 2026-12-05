@@ -1,5 +1,11 @@
 # Floating Combat Alert Changelog
 
+## v1.2.6 (2026-12-05)
+
+- Fixed: pressing Escape or clicking out of a numeric or alert-text box now cancels the unapplied edit and restores the saved value, and closing the configuration window or running `/fca reset` releases keyboard focus from all input boxes.
+- Fixed: dragging the travel region or configuration window when the UI scale or mouse position is temporarily unreadable can no longer cause an error or corrupt the saved position.
+- Fixed: out-of-range color values can no longer produce invalid color codes.
+
 ## v1.2.5 (2026-12-03)
 
 - Updated for World of Warcraft: Midnight (12.1.7).

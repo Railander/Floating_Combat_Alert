@@ -212,7 +212,7 @@ local function ClampNumber(value, lo, hi, fallback)
 end
 
 local options, editor -- created below
-local RefreshAll, PumpLoop -- assigned below
+local RefreshAll, PumpLoop, ClearEditFocus -- assigned below
 
 -- parse an AARRGGBB hex string into r, g, b in the 0-1 range
 local function HexToRGB(hex)
@@ -226,8 +226,20 @@ local function HexToRGB(hex)
 	return tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255
 end
 
+local function Round2(v)
+	return math.floor(v * 100 + 0.5) / 100
+end
+
+local function ClampUnit(v)
+	return math.max(0, math.min(1, FiniteOr(v, 1)))
+end
+
 local function RGBToHex(r, g, b)
-	return ("FF%02X%02X%02X"):format(math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
+	return ("FF%02X%02X%02X"):format(
+		math.floor(ClampUnit(r) * 255 + 0.5),
+		math.floor(ClampUnit(g) * 255 + 0.5),
+		math.floor(ClampUnit(b) * 255 + 0.5)
+	)
 end
 
 local OUTLINE_FLAGS = { outline = "OUTLINE", thick = "THICKOUTLINE" }
@@ -448,7 +460,7 @@ end
 local activeAlerts = {} -- in-flight alerts, in spawn order
 local alertPool = {} -- recycled hidden frames
 
--- hidden named anchor: hosts the text measurers and the active list for tests
+-- hidden named anchor: hosts the text measurers and the active alert list
 local driver = CreateFrame("Frame", "FloatingCombatAlertFrame", UIParent)
 driver:SetFrameStrata("HIGH")
 driver:EnableMouse(false)
@@ -645,6 +657,10 @@ end
 local function CursorXY()
 	local x, y = GetCursorPosition()
 	local s = UIParent:GetEffectiveScale()
+	if x == nil or y == nil or not s or s <= 0
+		or not (IsFinite(x) and IsFinite(y) and IsFinite(s)) then
+		return nil, nil
+	end
 	return x / s, y / s
 end
 
@@ -668,10 +684,10 @@ editor:SetFrameStrata("TOOLTIP")
 editor:SetMovable(true)
 editor:EnableMouse(true)
 editor:SetClampedToScreen(true)
--- MRM move-box pattern: plain frame + BACKGROUND texture, no BackdropTemplate
--- border. The yellow fill lives on its own sub-HIGH frame so in-flight text
--- (HIGH) and the green edge handles (TOOLTIP, on the editor) both render
--- above it; the editor itself stays a pure input layer at TOOLTIP.
+-- Plain frame + BACKGROUND texture, no BackdropTemplate border. The yellow
+-- fill lives on its own sub-HIGH frame so in-flight text (HIGH) and the green
+-- edge handles (TOOLTIP, on the editor) both render above it; the editor
+-- itself stays a pure input layer at TOOLTIP.
 local zone = CreateFrame("Frame", nil, UIParent)
 zone:SetFrameStrata("MEDIUM")
 zone:EnableMouse(false)
@@ -730,6 +746,10 @@ local function DragOnUpdate(self)
 		return
 	end
 	local cx, cy = CursorXY()
+	if cx == nil or cy == nil then
+		DragStop()
+		return
+	end
 	local dx, dy = cx - drag.sx, cy - drag.sy
 	local o = drag.orig
 	if drag.edge then
@@ -756,7 +776,9 @@ local function MakeEdgeHandle(edge)
 	h:SetScript("OnMouseDown", function(_, btn)
 		if btn == "LeftButton" and db then
 			local cx, cy = CursorXY()
-			DragStart({ edge = edge, sx = cx, sy = cy, orig = CopyRect() })
+			if cx ~= nil and cy ~= nil then
+				DragStart({ edge = edge, sx = cx, sy = cy, orig = CopyRect() })
+			end
 		end
 	end)
 	h:SetScript("OnMouseUp", DragStop)
@@ -791,7 +813,9 @@ editor.readouts.right:SetPoint("LEFT", editor, "RIGHT", 6, 0)
 editor:SetScript("OnMouseDown", function(_, btn)
 	if btn == "LeftButton" and db then
 		local cx, cy = CursorXY()
-		DragStart({ edge = nil, sx = cx, sy = cy, orig = CopyRect() })
+		if cx ~= nil and cy ~= nil then
+			DragStart({ edge = nil, sx = cx, sy = cy, orig = CopyRect() })
+		end
 	end
 end)
 editor:SetScript("OnMouseUp", DragStop)
@@ -908,7 +932,7 @@ end
 -- Always starts from the base size, so a shorter pick grows back. Template
 -- geometry stands untouched (re-anchoring the field broke vertical
 -- rendering live); only the size adapts. No-op where the template exposes
--- no label (mock client).
+-- no label.
 local function FCA_FitDropdownText(button, fontPath, baseSize)
 	local label = button and button.Text
 	if not button or not label or not label.SetFont or not label.GetStringWidth then
@@ -966,13 +990,37 @@ options:SetPoint("CENTER", UIParent, "CENTER", defaults.win.x, defaults.win.y)
 options:SetMovable(true)
 options:EnableMouse(true)
 options:SetClampedToScreen(true)
+ClearEditFocus = function()
+	if not options then
+		return
+	end
+	for _, col in ipairs({ options.enterCol, options.leaveCol }) do
+		if col then
+			for _, key in ipairs({ "size", "textBox", "duration", "fade" }) do
+				local box = col[key]
+				if box then
+					box:ClearFocus()
+				end
+			end
+		end
+	end
+end
+
 -- the window moves from the press itself (no drag threshold)
 options:SetScript("OnMouseDown", function(self, btn)
+	ClearEditFocus()
 	if btn == "LeftButton" then
 		self.moving = true
 		self:StartMoving()
 	end
 end)
+if WorldFrame then
+	WorldFrame:HookScript("OnMouseUp", function()
+		if options:IsShown() then
+			ClearEditFocus()
+		end
+	end)
+end
 options:SetScript("OnMouseUp", function(self, btn)
 	if btn ~= "LeftButton" or not self.moving then
 		return
@@ -982,10 +1030,13 @@ options:SetScript("OnMouseUp", function(self, btn)
 	if db then
 		local cx, cy = self:GetCenter()
 		local pw, ph = UIParent:GetSize()
+		if cx == nil or cy == nil or pw == nil or ph == nil then
+			return
+		end
 		local w = db.win
 		db.win = {
-			x = FiniteOr(cx - pw / 2, w.x),
-			y = FiniteOr(cy - ph / 2, w.y),
+			x = FiniteOr(Round2(cx - pw / 2), w.x),
+			y = FiniteOr(Round2(cy - ph / 2), w.y),
 		}
 		self:ClearAllPoints()
 		self:SetPoint("CENTER", UIParent, "CENTER", db.win.x, db.win.y)
@@ -1131,14 +1182,25 @@ local function MakeColumn(which, x)
 		box:SetAutoFocus(false)
 		box:SetMaxLetters(maxLetters)
 		box:SetJustifyH("CENTER")
+		local function Revert(self)
+			if db then
+				self:SetText(tostring(db[which][field]))
+			end
+		end
+		box:SetScript("OnEscapePressed", function(self)
+			self:ClearFocus()
+			Revert(self)
+		end)
+		box:SetScript("OnEditFocusLost", Revert)
 		box:SetScript("OnEnterPressed", function(self)
+			local raw = self:GetText() -- read before ClearFocus (OnEditFocusLost reverts)
 			self:ClearFocus()
 			if not db then
 				return
 			end
-			local v = tonumber(self:GetText())
+			local v = tonumber(raw)
 			if v == nil or not IsFinite(v) then
-				self:SetText(tostring(db[which][field]))
+				Revert(self)
 				return
 			end
 			if whole then
@@ -1245,14 +1307,25 @@ local function MakeColumn(which, x)
 	col.textBox:SetAutoFocus(false)
 	col.textBox:SetMaxLetters(40)
 	col.textBox:SetJustifyH("CENTER")
+	local function RevertText(self)
+		if db then
+			self:SetText(db[which].text)
+			FCA_FitTextBox(self)
+		end
+	end
+	col.textBox:SetScript("OnEscapePressed", function(self)
+		self:ClearFocus()
+		RevertText(self)
+	end)
+	col.textBox:SetScript("OnEditFocusLost", RevertText)
 	col.textBox:SetScript("OnEnterPressed", function(self)
+		local v = self:GetText() -- read before ClearFocus (OnEditFocusLost reverts)
 		self:ClearFocus()
 		if not db then
 			return
 		end
-		local v = self:GetText()
 		if v == "" then
-			self:SetText(db[which].text)
+			RevertText(self)
 			return
 		end
 		for _, t in ipairs(TargetsFor(which, "text")) do
@@ -1310,7 +1383,7 @@ end
 options.enterCol = MakeColumn("enter", 48)
 options.leaveCol = MakeColumn("leave", 184)
 
--- MRM-style layout pass: center the two-column block in the window, center
+-- Layout pass: center the two-column block in the window, center
 -- the link title on the window-left to options-left gap's middle with every
 -- check under it, then vertically center each check on its row's control.
 -- Runs once every control exists, so positions stay structural when rows move.
@@ -1443,6 +1516,8 @@ options:SetScript("OnShow", function()
 	PumpLoop()
 end)
 options:SetScript("OnHide", function(self)
+	-- closing with an input box focused must hand the keyboard back
+	ClearEditFocus()
 	-- hidden mid-move (Escape): finish the move so the spot is saved
 	if self.moving then
 		self:GetScript("OnMouseUp")(self, "LeftButton")
@@ -1511,6 +1586,7 @@ end
 
 local function FCA_loaded(self, event, arg1)
 	if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
+		self:UnregisterEvent("ADDON_LOADED")
 		if type(_G[ADDON_NAME]) ~= "table" then
 			_G[ADDON_NAME] = {}
 		end
@@ -1556,7 +1632,10 @@ SlashCmdList.FCA = function(msg)
 	if not db then
 		return
 	end
-	if string.match(msg, "^reset$") then
+	if string.match(msg or "", "^reset$") then
+		if ClearEditFocus then
+			ClearEditFocus()
+		end
 		local sv = _G[ADDON_NAME]
 		if type(sv) ~= "table" then
 			sv = {}
