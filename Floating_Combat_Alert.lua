@@ -76,7 +76,7 @@ local function PreloadFont(e)
 		if preloaded[key] then
 			local fs = fontPreload:CreateFontString(nil, "BACKGROUND")
 			pcall(fs.SetFont, fs, "Fonts\\FRIZQT__.TTF", 12, "") -- a font first, as on the probe
-			fs:SetFont(e.path, 12, "")
+			pcall(fs.SetFont, fs, e.path, 12, "")
 			fs:SetPoint("BOTTOMLEFT", fontPreload, "BOTTOMLEFT", 0, 0)
 			fs:SetTextColor(1, 1, 1, 0)
 			fs:SetText(e.text)
@@ -139,17 +139,22 @@ local function FontList()
 		FONT_LIST[i] = nil
 	end
 	local lsm = LibStub and LibStub("LibSharedMedia-3.0", true)
-	if lsm then
+	if lsm and lsm.HashTable and lsm.List then
 		local paths = lsm:HashTable("font")
-		local seen = {}
-		for _, name in ipairs(lsm:List("font")) do
-			local path = paths[name]
-			local key = FontKey(path)
-			if key and not BASE_FONT_KEYS[key] and not FONT_TWINS[key] and not BASE_FONT_NAMES[name:lower()] and not seen[key] then
-				seen[key] = true
-				local e = { text = name, path = path }
-				if PreloadFont(e) then
-					FONT_LIST[#FONT_LIST + 1] = e
+		local list = lsm:List("font")
+		if type(paths) == "table" and type(list) == "table" then
+			local seen = {}
+			for _, name in ipairs(list) do
+				if type(name) == "string" then
+					local path = paths[name]
+					local key = FontKey(path)
+					if key and not BASE_FONT_KEYS[key] and not FONT_TWINS[key] and not BASE_FONT_NAMES[name:lower()] and not seen[key] then
+						seen[key] = true
+						local e = { text = name, path = path }
+						if PreloadFont(e) then
+							FONT_LIST[#FONT_LIST + 1] = e
+						end
+					end
 				end
 			end
 		end
@@ -188,11 +193,16 @@ local defaults = {
 
 local db -- alias for the Floating_Combat_Alert SavedVariables table, set on ADDON_LOADED
 local REGION_MIN = 20 -- smallest allowed region, in UI units
+local MAX_COORD = 100000 -- extreme coordinate sanity bound for saved geometry
 
 -- a cursor read or a saved number the client cannot produce (0/0, inf) must
 -- never be drawn or committed: keep the value already in place
 local function IsFinite(v)
 	return type(v) == "number" and v == v and math.abs(v) ~= math.huge
+end
+
+local function ValidCoord(v)
+	return IsFinite(v) and v >= -MAX_COORD and v <= MAX_COORD
 end
 
 local function FiniteOr(value, fallback)
@@ -213,6 +223,8 @@ end
 
 local options, editor -- created below
 local RefreshAll, PumpLoop, ClearEditFocus -- assigned below
+local worldHooked = false
+local colorPickerSession = 0
 
 -- parse an AARRGGBB hex string into r, g, b in the 0-1 range
 local function HexToRGB(hex)
@@ -249,9 +261,15 @@ local function FlagsString(cfg)
 end
 
 -- dropdown name of a font; a font whose provider has not registered yet
--- shows its file name
+-- shows its file name. Scans the cached FONT_LIST first and only rescans
+-- LibSharedMedia on a miss (avoids rebuilding during frequent refreshes).
 local function FontNameFor(path)
 	local key = FontKey(path)
+	for _, e in ipairs(FONT_LIST) do
+		if FontKey(e.path) == key then
+			return e.text
+		end
+	end
 	for _, e in ipairs(FontList()) do
 		if FontKey(e.path) == key then
 			return e.text
@@ -267,7 +285,7 @@ end
 local function SanitizeFonts(allowPending)
 	local known = {}
 	for _, e in ipairs(FontList()) do
-		known[FontKey(e.path)] = true
+		known[FontKey(e.path)] = e.path
 	end
 	local changed = false
 	for _, side in ipairs({ "enter", "leave" }) do
@@ -282,7 +300,12 @@ local function SanitizeFonts(allowPending)
 		-- is gone (provider deleted): that falls back at once
 		local pending = allowPending and key and key:find("^interface\\addons\\")
 			and pcall(fontProbe.SetFont, fontProbe, db[side].font, 12, "")
-		if not (key and known[key]) and not pending then
+		if key and known[key] then
+			if db[side].font ~= known[key] then
+				db[side].font = known[key]
+				changed = true
+			end
+		elseif not pending then
 			db[side].font = defaults.enter.font
 			changed = true
 		end
@@ -297,7 +320,7 @@ local function SanitizeGeometry()
 	local r = db.region
 	local d = defaults.region
 	for _, key in ipairs({ "cx", "y1", "y2" }) do
-		if not IsFinite(r[key]) then
+		if not ValidCoord(r[key]) then
 			r[key] = d[key]
 			changed = true
 		end
@@ -312,7 +335,7 @@ local function SanitizeGeometry()
 		local mid = (r.y1 + r.y2) / 2
 		local half = (d.y2 - d.y1) / 2
 		local bottom, top = mid - half, mid + half
-		if IsFinite(mid) and IsFinite(bottom) and IsFinite(top) and top - bottom >= REGION_MIN then
+		if IsFinite(mid) and ValidCoord(bottom) and ValidCoord(top) and top - bottom >= REGION_MIN then
 			r.y1, r.y2 = bottom, top
 		else
 			r.y1, r.y2 = d.y1, d.y2
@@ -320,7 +343,7 @@ local function SanitizeGeometry()
 		changed = true
 	end
 	for _, key in ipairs({ "x", "y" }) do
-		if not IsFinite(db.win[key]) then
+		if not ValidCoord(db.win[key]) then
 			db.win[key] = defaults.win[key]
 			changed = true
 		end
@@ -720,9 +743,12 @@ end
 
 local function CommitRect(rect)
 	local r = db.region
-	rect.cx = FiniteOr(rect.cx, r.cx)
-	rect.y1 = FiniteOr(rect.y1, r.y1)
-	rect.y2 = FiniteOr(rect.y2, r.y2)
+	rect.cx = math.max(-MAX_COORD, math.min(MAX_COORD, FiniteOr(rect.cx, r.cx)))
+	rect.y1 = math.max(-MAX_COORD, math.min(MAX_COORD - REGION_MIN, FiniteOr(rect.y1, r.y1)))
+	rect.y2 = math.max(-MAX_COORD, math.min(MAX_COORD, FiniteOr(rect.y2, r.y2)))
+	if rect.y2 - rect.y1 < REGION_MIN then
+		rect.y2 = rect.y1 + REGION_MIN
+	end
 	db.region = rect
 	editor:LayoutRegion()
 end
@@ -755,7 +781,8 @@ local function DragOnUpdate(self)
 	if drag.edge then
 		SetEdge(drag.edge, drag.edge == "top" and o.y2 + dy or o.y1 + dy)
 	else
-		CommitRect({ cx = o.cx + dx, y1 = o.y1 + dy, y2 = o.y2 + dy })
+		local clampedDy = math.max(-MAX_COORD - o.y1, math.min(MAX_COORD - o.y2, dy))
+		CommitRect({ cx = o.cx + dx, y1 = o.y1 + clampedDy, y2 = o.y2 + clampedDy })
 	end
 end
 
@@ -1014,9 +1041,10 @@ options:SetScript("OnMouseDown", function(self, btn)
 		self:StartMoving()
 	end
 end)
-if WorldFrame then
+if WorldFrame and not worldHooked then
+	worldHooked = true
 	WorldFrame:HookScript("OnMouseUp", function()
-		if options:IsShown() then
+		if options and options:IsShown() then
 			ClearEditFocus()
 		end
 	end)
@@ -1237,7 +1265,7 @@ local function MakeColumn(which, x)
 	col.swatch.label:SetText("Color")
 	col.swatch.label:SetPoint("LEFT", col.swatch, "RIGHT", 8, 0)
 	col.swatch:SetScript("OnClick", function()
-		if not db then
+		if not (db and ColorPickerFrame and ColorPickerFrame.SetupColorPickerAndShow) then
 			return
 		end
 		-- The picker is shared with Blizzard and other addons. DIALOG already
@@ -1255,24 +1283,38 @@ local function MakeColumn(which, x)
 			colorPickerPrevStrata = prevStrata
 			ColorPickerFrame:SetFrameStrata("TOOLTIP")
 		end
-		local cfg = db[which]
-		local origHex = cfg.color
-		local r, g, b = HexToRGB(origHex)
+		colorPickerSession = colorPickerSession + 1
+		local session = colorPickerSession
+		local origEnter = db.enter.color
+		local origLeave = db.leave.color
+		local touched = {}
+		local r, g, b = HexToRGB(db[which].color)
 		ColorPickerFrame:SetupColorPickerAndShow({
 			r = r,
 			g = g,
 			b = b,
 			swatchFunc = function()
+				if not db or session ~= colorPickerSession then
+					return
+				end
 				local r2, g2, b2 = ColorPickerFrame:GetColorRGB()
 				local hex = RGBToHex(r2, g2, b2)
 				for _, t in ipairs(TargetsFor(which, "color")) do
 					t.color = hex
+					if t == db.enter then touched.enter = true end
+					if t == db.leave then touched.leave = true end
 				end
 				RefreshAll()
 			end,
 			cancelFunc = function()
-				for _, t in ipairs(TargetsFor(which, "color")) do
-					t.color = origHex
+				if not db or session ~= colorPickerSession then
+					return
+				end
+				if touched.enter or which == "enter" then
+					db.enter.color = origEnter
+				end
+				if touched.leave or which == "leave" then
+					db.leave.color = origLeave
 				end
 				RefreshAll()
 			end,
@@ -1352,29 +1394,26 @@ local function MakeColumn(which, x)
 	col.Refresh = function()
 		local cfg = db[which]
 		col.font:SetText(FontNameFor(cfg.font))
-		if col.font.Text then
-			col.font.Text:SetFont(cfg.font, FCA_LABEL_BASE, "")
-		end
 		FCA_FitDropdownText(col.font, cfg.font, FCA_LABEL_BASE)
-		if tonumber(col.size:GetText()) ~= cfg.size then
-			col.size:SetText(tostring(cfg.size))
+		local sizeText = tostring(cfg.size)
+		if col.size:GetText() ~= sizeText then
+			col.size:SetText(sizeText)
 		end
 		local r, g, b = HexToRGB(cfg.color)
 		col.swatch.tex:SetColorTexture(r, g, b, 1)
 		col.outline:SetText(MenuTextFor(OUTLINE_MENU, "style", cfg.outlineStyle))
-		if col.outline.Text then
-			col.outline.Text:SetFontObject("GameFontHighlight")
-		end
 		if col.textBox:GetText() ~= cfg.text then
 			col.textBox:SetText(cfg.text)
 		end
 		FCA_FitTextBox(col.textBox)
 		col.direction:SetText(MenuTextFor(DIRECTION_MENU, "style", cfg.direction))
-		if tonumber(col.duration:GetText()) ~= cfg.duration then
-			col.duration:SetText(tostring(cfg.duration))
+		local durText = tostring(cfg.duration)
+		if col.duration:GetText() ~= durText then
+			col.duration:SetText(durText)
 		end
-		if tonumber(col.fade:GetText()) ~= cfg.fadeStart then
-			col.fade:SetText(tostring(cfg.fadeStart))
+		local fadeText = tostring(cfg.fadeStart)
+		if col.fade:GetText() ~= fadeText then
+			col.fade:SetText(fadeText)
 		end
 	end
 	return col
@@ -1492,7 +1531,7 @@ function RefreshAll() -- assigns the forward-declared upvalue (see PumpLoop)
 		local cfg = db[a.side]
 		StyleAlertText(a.text, cfg)
 		local oldDur = (a.doneT or 0) + (a.spanT or 0)
-		local progress = oldDur > 0 and math.min(AlertElapsed(a) / oldDur, 1) or 0
+		local progress = oldDur > 0 and math.max(0, math.min(AlertElapsed(a) / oldDur, 1)) or 0
 		if progress >= 1 then
 			expired[#expired + 1] = a -- already outlived the new timeline
 		else
@@ -1518,7 +1557,7 @@ end)
 options:SetScript("OnHide", function(self)
 	-- closing with an input box focused must hand the keyboard back
 	ClearEditFocus()
-	-- hidden mid-move (Escape): finish the move so the spot is saved
+	-- hidden mid-move: finish the move so the spot is saved
 	if self.moving then
 		self:GetScript("OnMouseUp")(self, "LeftButton")
 	end
@@ -1533,10 +1572,21 @@ end
 
 -- build the UI last and defensively: even if a widget template is missing in
 -- some client flavor, the combat alerts keep working
-pcall(function()
+local uiBuiltOk = pcall(function()
 	BuildRegionEditor()
 	BuildOptionsWindow()
 end)
+if not uiBuiltOk then
+	if options then pcall(function() options:Hide() end) end
+	if editor then
+		if editor.zone then pcall(function() editor.zone:Hide() end) end
+		pcall(function() editor:Hide() end)
+	end
+	options = nil
+	editor = nil
+	RefreshAll = nil
+	ClearEditFocus = nil
+end
 
 -- ----------------------------------------------------------------------------
 -- login and persist through sessions functionality
@@ -1636,6 +1686,7 @@ SlashCmdList.FCA = function(msg)
 		if ClearEditFocus then
 			ClearEditFocus()
 		end
+		colorPickerSession = colorPickerSession + 1
 		local sv = _G[ADDON_NAME]
 		if type(sv) ~= "table" then
 			sv = {}
@@ -1646,7 +1697,6 @@ SlashCmdList.FCA = function(msg)
 			end
 		end
 		db = sv
-		MigrateLegacy(db)
 		MergeDefaults(db, defaults)
 		-- a reset during a live band drag must end the gesture first: the
 		-- stale drag rect would otherwise overwrite the reset on the next
@@ -1657,6 +1707,10 @@ SlashCmdList.FCA = function(msg)
 			RefreshAll() -- also re-lays the editor when it is open
 		end
 		if options then
+			if options.moving then
+				options.moving = false
+				options:StopMovingOrSizing()
+			end
 			options:ClearAllPoints()
 			options:SetPoint("CENTER", UIParent, "CENTER", db.win.x, db.win.y)
 		end

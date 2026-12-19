@@ -1,5 +1,11 @@
 # Floating Combat Alert Changelog
 
+## v1.2.7 (2026-12-19)
+
+- Fixed: cancelling the color picker when **Color** is linked now restores each side's own previous color instead of overwriting Leave with Enter, and cancelling an already-open picker after `/fca reset` no longer reverts defaults.
+- Fixed: dragging the travel region to the top edge now keeps its height within bounds, and `/fca reset` stops any active window drag before re-centering.
+- Fixed: saved font paths with non-standard casing or slashes now show selected in the font dropdown, and color picker drags no longer rebuild the font list on every update.
+
 ## v1.2.6 (2026-12-05)
 
 - Fixed: pressing Escape or clicking out of a numeric or alert-text box now cancels the unapplied edit and restores the saved value, and closing the configuration window or running `/fca reset` releases keyboard focus from all input boxes.
