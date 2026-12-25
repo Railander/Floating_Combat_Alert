@@ -808,7 +808,11 @@ local function MakeEdgeHandle(edge)
 			end
 		end
 	end)
-	h:SetScript("OnMouseUp", DragStop)
+	h:SetScript("OnMouseUp", function(_, btn)
+		if btn == "LeftButton" then
+			DragStop()
+		end
+	end)
 	editor.edges[edge] = h
 end
 
@@ -845,7 +849,11 @@ editor:SetScript("OnMouseDown", function(_, btn)
 		end
 	end
 end)
-editor:SetScript("OnMouseUp", DragStop)
+editor:SetScript("OnMouseUp", function(_, btn)
+	if btn == "LeftButton" then
+		DragStop()
+	end
+end)
 
 -- place edges/boxes to the current band and mirror values into the boxes
 function editor:LayoutRegion()

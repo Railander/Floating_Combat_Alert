@@ -1,5 +1,9 @@
 # Floating Combat Alert Changelog
 
+## Unreleased
+
+- Fixed: releasing another mouse button while left-dragging the travel region no longer cancels the drag.
+
 ## v1.2.7 (2026-12-19)
 
 - Fixed: cancelling the color picker when **Color** is linked now restores each side's own previous color instead of overwriting Leave with Enter, and cancelling an already-open picker after `/fca reset` no longer reverts defaults.
