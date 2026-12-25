@@ -1,6 +1,6 @@
 # Floating Combat Alert Changelog
 
-## Unreleased
+## v1.2.8 (2026-12-25)
 
 - Fixed: releasing another mouse button while left-dragging the travel region no longer cancels the drag.
 
